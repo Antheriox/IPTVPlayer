@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -61,7 +62,11 @@ import com.example.iptvplayer.cast.CastStreamProxy
 import com.example.iptvplayer.cast.CastSupport
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.example.iptvplayer.data.PlayerSettingsStore
 import com.example.iptvplayer.data.WatchProgressStore
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.compose.material.icons.filled.ZoomInMap
+import androidx.compose.material.icons.filled.ZoomOutMap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.view.View
@@ -91,6 +96,26 @@ fun PlayerScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var controlsVisible by remember { mutableStateOf(false) }
+
+    // Fit (whole picture, black bars) or fill (zoomed in, edges cropped).
+    // Remembered between videos; pinch the video or use the button to switch.
+    val settingsStore = remember { PlayerSettingsStore(context) }
+    val zoomToFill by settingsStore.zoomToFill.collectAsState(initial = false)
+    // Bumped on every switch, to briefly show which mode is now on.
+    var zoomHintShownAt by remember { mutableStateOf(0L) }
+    var zoomHintVisible by remember { mutableStateOf(false) }
+    var zoomHintFill by remember { mutableStateOf(false) }
+    val setZoomToFill: (Boolean) -> Unit = { fill ->
+        scope.launch { settingsStore.setZoomToFill(fill) }
+        zoomHintFill = fill
+        zoomHintShownAt = System.nanoTime()
+    }
+    LaunchedEffect(zoomHintShownAt) {
+        if (zoomHintShownAt == 0L) return@LaunchedEffect
+        zoomHintVisible = true
+        delay(1_200)
+        zoomHintVisible = false
+    }
 
     // Movies/series episodes get resume + progress tracking; live streams don't
     // have a meaningful "resume point" so they're left alone.
@@ -410,10 +435,18 @@ fun PlayerScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // True black behind the video: the bars around a picture that doesn't match
+    // the screen's shape stay dark (and on OLED screens those pixels are off).
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
         AndroidView(
             factory = {
-                PlayerView(context).apply {
+                val playerView = PlayerView(context).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
                     player = exoPlayer
                     useController = true
                     setShowSubtitleButton(true)
@@ -437,9 +470,18 @@ fun PlayerScreen(
                         insets
                     }
                 }
+                PinchToZoomLayout(context).apply { addView(playerView) }
             },
-            update = { playerView ->
+            update = { layout ->
+                val playerView = layout.getChildAt(0) as PlayerView
                 val casting = currentPlayer !== exoPlayer
+                // Zooming means nothing in the PiP window or while the video is on the TV.
+                layout.onPinch = { zoomIn ->
+                    if (!isInPip && !casting && zoomIn != zoomToFill) setZoomToFill(zoomIn)
+                }
+                playerView.resizeMode =
+                    if (zoomToFill && !isInPip) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 if (playerView.player !== currentPlayer) playerView.player = currentPlayer
                 // No room (or need) for scrubbing controls in the tiny PiP window.
                 playerView.useController = !isInPip
@@ -472,6 +514,20 @@ fun PlayerScreen(
                     style = MaterialTheme.typography.titleMedium
                 )
             }
+        }
+
+        // Above the play/pause button, and a plain Text (not a Surface) so it
+        // doesn't swallow taps meant for the controls underneath.
+        if (zoomHintVisible && !isInPip) {
+            Text(
+                if (zoomHintFill) "Zoomed to fill" else "Original size",
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .align(BiasAlignment(0f, -0.4f))
+                    .background(Color.Black.copy(alpha = 0.6f), MaterialTheme.shapes.medium)
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            )
         }
 
         if (errorMessage != null && !isInPip && (controlsVisible || currentPlayer !== exoPlayer)) {
@@ -518,6 +574,19 @@ fun PlayerScreen(
             ) {
                 Surface(color = Color.Black.copy(alpha = 0.5f)) {
                     Text(title, color = Color.White, modifier = Modifier.padding(8.dp))
+                }
+                if (currentPlayer === exoPlayer) {
+                    IconButton(onClick = { setZoomToFill(!zoomToFill) }) {
+                        Surface(color = Color.Black.copy(alpha = 0.5f), shape = CircleShape) {
+                            Icon(
+                                if (zoomToFill) Icons.Filled.ZoomInMap else Icons.Filled.ZoomOutMap,
+                                contentDescription =
+                                    if (zoomToFill) "Show original size" else "Zoom to fill screen",
+                                tint = Color.White,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
                 }
                 // Hides itself when no Chromecast is on the network.
                 CastButton()
