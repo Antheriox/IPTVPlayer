@@ -52,6 +52,38 @@ Live TV / Movies / Series and play streams with ExoPlayer.
    to install. You'll need to allow "install from unknown sources" the first time,
    since this isn't from the Play Store.
 
+## Building a release APK (to share with others)
+
+The debug APK above is fine for your own phone. For an APK other people install,
+build a **signed release** — it's optimized, not debuggable, and signed with your
+own key, so future versions install as updates.
+
+**One-time setup**
+
+1. Create your signing key (pick a password when asked; keep the file *outside*
+   this project):
+   ```
+   keytool -genkey -v -keystore D:\keys\iptvplayer-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias iptvplayer
+   ```
+   `keytool` comes with Android Studio, in `C:\Program Files\Android\Android Studio\jbr\bin\`.
+2. Copy `keystore.properties.example` to `keystore.properties` and fill in the
+   path, passwords and alias.
+3. **Back up the `.jks` file and its password** somewhere safe. If you lose it you
+   can never publish an update to this app again — users would have to uninstall.
+
+`keystore.properties`, `*.jks` and APKs are git-ignored. Never commit them.
+
+**Each release**
+
+1. In `app/build.gradle.kts`, raise `versionCode` by 1 and set `versionName`
+   (e.g. `1.1`).
+2. In Android Studio: **Build → Select Build Variant…** → set `app` to **release**,
+   then **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+3. The APK is at `app/build/outputs/apk/release/app-release.apk`.
+   (If it's named `app-release-unsigned.apk`, `keystore.properties` wasn't found.)
+4. On GitHub: **Releases → Draft a new release**, tag it (e.g. `v1.1`), and attach
+   the APK. Don't commit APKs into the repository.
+
 ## Notes on the Xtream Codes login
 
 Most IPTV subscription providers that advertise "Xtream Codes" or "Xtream UI"

@@ -1,23 +1,52 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
+// Release signing details live in keystore.properties at the project root.
+// That file (and the keystore itself) is git-ignored: never commit them.
+// See keystore.properties.example for the expected keys.
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
+}
+
 android {
+    // Kotlin package of the code; independent of the installed app ID below.
     namespace = "com.example.iptvplayer"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.example.iptvplayer"
+        // The app's identity on a phone. Never change it after a public release:
+        // a different ID installs as a separate app and updates stop working.
+        applicationId = "io.github.antheriox.iptvplayer"
         minSdk = 24
         targetSdk = 34
+        // Bump versionCode by 1 for every release you publish (Android only
+        // installs an update with a higher number); versionName is what users see.
         versionCode = 1
         versionName = "1.0"
+    }
+
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Without keystore.properties the release APK is built unsigned
+            // (app-release-unsigned.apk), which phones refuse to install.
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
