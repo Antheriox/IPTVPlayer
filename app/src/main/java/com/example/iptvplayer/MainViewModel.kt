@@ -169,17 +169,4 @@ class MainViewModel : ViewModel() {
             _searchLoading.value = false
         }
     }
-
-    // Lets MainActivity ask the currently-open player screen to close itself
-    // (and run its normal cleanup) when the Activity actually stops — e.g. when
-    // the user closes the Picture-in-Picture window's X button.
-    private var playerReleaseCallback: (() -> Unit)? = null
-
-    fun registerPlayerReleaseCallback(callback: (() -> Unit)?) {
-        playerReleaseCallback = callback
-    }
-
-    fun releaseActivePlayer() {
-        playerReleaseCallback?.invoke()
-    }
 }

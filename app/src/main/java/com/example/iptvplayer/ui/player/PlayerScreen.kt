@@ -2,8 +2,19 @@ package com.example.iptvplayer.ui.player
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.os.Build
 import android.view.WindowManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
@@ -55,7 +69,11 @@ import androidx.annotation.OptIn
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.media3.common.util.UnstableApi
 
+/** Translucent black behind the status/navigation bars when they're shown over video. */
+private const val SYSTEM_BAR_SCRIM = 0x66000000
+
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     viewModel: MainViewModel,
@@ -180,11 +198,7 @@ fun PlayerScreen(
     // Picture-in-Picture if the user leaves the app (Home/Recents/app switch).
     DisposableEffect(Unit) {
         viewModel.setPlayerActive(true)
-        viewModel.registerPlayerReleaseCallback { onBack() }
-        onDispose {
-            viewModel.setPlayerActive(false)
-            viewModel.registerPlayerReleaseCallback(null)
-        }
+        onDispose { viewModel.setPlayerActive(false) }
     }
 
     // Force landscape for the duration of playback, restoring normal rotation
@@ -257,6 +271,122 @@ fun PlayerScreen(
         }
     }
 
+    // Immersive full screen while watching: the status bar (clock, notifications)
+    // and the navigation bar (back/home/recents) are hidden, and the video is
+    // laid out under where they were — including the camera cutout area — so it
+    // gets the whole screen. They come back together with the player controls
+    // when the screen is tapped (see the effect below), or briefly on an edge swipe.
+    val window = activity?.window
+    val insetsController = remember(window) {
+        window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+    }
+    DisposableEffect(window) {
+        if (window == null || insetsController == null) return@DisposableEffect onDispose { }
+        val previousBehavior = insetsController.systemBarsBehavior
+        @Suppress("DEPRECATION") val previousStatusBarColor = window.statusBarColor
+        @Suppress("DEPRECATION") val previousNavigationBarColor = window.navigationBarColor
+        val previousCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode
+        } else null
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        insetsController.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        // When the bars are shown over the video, keep them see-through.
+        @Suppress("DEPRECATION")
+        window.statusBarColor = SYSTEM_BAR_SCRIM
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = SYSTEM_BAR_SCRIM
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        insetsController.hide(WindowInsetsCompat.Type.systemBars())
+
+        onDispose {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+            insetsController.systemBarsBehavior = previousBehavior
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            @Suppress("DEPRECATION")
+            window.statusBarColor = previousStatusBarColor
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = previousNavigationBarColor
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && previousCutoutMode != null) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = previousCutoutMode
+                }
+            }
+        }
+    }
+
+    // System bars follow the player controls, like YouTube/Twitch: tap the video
+    // and both appear; when the controls time out, both disappear again.
+    // Re-applied after leaving PiP too, which can bring the bars back.
+    val showSystemBars = controlsVisible && !isInPip
+    LaunchedEffect(insetsController, showSystemBars, isInPip) {
+        val controller = insetsController ?: return@LaunchedEffect
+        if (showSystemBars) controller.show(WindowInsetsCompat.Type.systemBars())
+        else controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    // App sent to the background without a mini player (Recents, locking the
+    // phone, PiP not available, or the PiP window closed with its X): pause, but
+    // keep this channel/movie open so it carries on when the user comes back.
+    // (In PiP the app is only paused, not stopped, so the mini player keeps going.)
+    // While casting the TV keeps playing, so nothing changes then.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        var resumeOnReturn = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> if (currentPlayer === exoPlayer) {
+                    resumeOnReturn = exoPlayer.playWhenReady
+                    if (isVod) {
+                        val duration = exoPlayer.duration
+                        val position = exoPlayer.currentPosition
+                        if (duration > 0) scope.launch {
+                            progressStore.saveProgress(
+                                streamUrl = streamUrl,
+                                positionMs = position,
+                                durationMs = duration,
+                                seriesId = seriesId,
+                                episodeTitle = title
+                            )
+                        }
+                        exoPlayer.pause()
+                    } else {
+                        // Live: drop the connection instead of buffering in the
+                        // background; we jump back to "live" on return.
+                        exoPlayer.stop()
+                    }
+                }
+
+                Lifecycle.Event.ON_START -> {
+                    if (resumeOnReturn && currentPlayer === exoPlayer) {
+                        if (!isVod) {
+                            errorMessage = null
+                            exoPlayer.seekToDefaultPosition()
+                            exoPlayer.prepare()
+                        }
+                        exoPlayer.play()
+                    }
+                    resumeOnReturn = false
+                }
+
+                // Coming back to the app can bring the system bars back.
+                Lifecycle.Event.ON_RESUME -> if (!controlsVisible) {
+                    insetsController?.hide(WindowInsetsCompat.Type.systemBars())
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     DisposableEffect(Unit) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
@@ -292,6 +422,20 @@ fun PlayerScreen(
                             controlsVisible = visibility == View.VISIBLE
                         }
                     )
+                    // The video fills the whole screen, but the controls (seek bar,
+                    // buttons) stay clear of the camera cutout and of where the
+                    // status/navigation bars appear when the screen is tapped.
+                    // "Ignoring visibility" keeps that space fixed, so the controls
+                    // don't jump around as the bars slide in and out.
+                    ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+                        val safe = insets.getInsetsIgnoringVisibility(
+                            WindowInsetsCompat.Type.systemBars() or
+                                WindowInsetsCompat.Type.displayCutout()
+                        )
+                        view.findViewById<View>(androidx.media3.ui.R.id.exo_controller)
+                            ?.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                        insets
+                    }
                 }
             },
             update = { playerView ->
@@ -344,7 +488,13 @@ fun PlayerScreen(
             }
         }
 
-        if (!isInPip && controlsVisible) {
+        if (!isInPip && controlsVisible) Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(
+                    WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+                )
+        ) {
             IconButton(
                 onClick = onBack,
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
