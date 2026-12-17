@@ -1,3 +1,18 @@
 # Project exclude paths
 /.gradle/
 /app/build/
+/build/
+*/build/
+
+# Machine-specific SDK path: Android Studio regenerates it
+local.properties
+
+# Release signing: never commit the keystore or its passwords
+keystore.properties
+*.jks
+*.keystore
+
+# Signed APKs from Android Studio's "Generate Signed APK" (publish via GitHub Releases)
+/app/release/
+*.apk
+*.aab
