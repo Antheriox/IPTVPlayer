@@ -61,6 +61,12 @@ class MainViewModel : ViewModel() {
     val isInPipMode: StateFlow<Boolean> = _isInPipMode
     fun setInPipMode(inPip: Boolean) { _isInPipMode.value = inPip }
 
+    // True while the player screen is sending its stream to a Chromecast. The
+    // phone then shows no video, so PiP / stop-on-background don't apply.
+    private val _isCasting = MutableStateFlow(false)
+    val isCasting: StateFlow<Boolean> = _isCasting
+    fun setCasting(casting: Boolean) { _isCasting.value = casting }
+
     fun supportsMoviesAndSeries(): Boolean = repository?.supportsMoviesAndSeries() ?: false
 
     fun currentProfile(): Profile? = repository?.currentProfile()
@@ -162,18 +168,5 @@ class MainViewModel : ViewModel() {
             }
             _searchLoading.value = false
         }
-    }
-
-    // Lets MainActivity ask the currently-open player screen to close itself
-    // (and run its normal cleanup) when the Activity actually stops — e.g. when
-    // the user closes the Picture-in-Picture window's X button.
-    private var playerReleaseCallback: (() -> Unit)? = null
-
-    fun registerPlayerReleaseCallback(callback: (() -> Unit)?) {
-        playerReleaseCallback = callback
-    }
-
-    fun releaseActivePlayer() {
-        playerReleaseCallback?.invoke()
     }
 }
